@@ -23,6 +23,12 @@ namespace Emby.Server.Implementations.Library
 {
     public class LiveStreamHelper
     {
+        /// <summary>
+        /// How long the probed media info of a live stream is reused. The feed behind a channel URL can change,
+        /// for example when an IPTV proxy switches the channel to another source.
+        /// </summary>
+        internal static readonly TimeSpan MediaInfoCacheMaxAge = TimeSpan.FromHours(24);
+
         private readonly IMediaEncoder _mediaEncoder;
         private readonly ILogger _logger;
         private readonly IApplicationPaths _appPaths;
@@ -48,12 +54,21 @@ namespace Emby.Server.Implementations.Library
             {
                 try
                 {
-                    FileStream jsonStream = AsyncFile.OpenRead(cacheFilePath);
-
-                    await using (jsonStream.ConfigureAwait(false))
+                    var cachedAt = File.GetLastWriteTimeUtc(cacheFilePath);
+                    if (File.Exists(cacheFilePath) && now - cachedAt > MediaInfoCacheMaxAge)
                     {
-                        mediaInfo = await JsonSerializer.DeserializeAsync<MediaInfo>(jsonStream, _jsonOptions, cancellationToken).ConfigureAwait(false);
-                        // _logger.LogDebug("Found cached media info");
+                        _logger.LogInformation("Cached media info from {CachedAt} for the live stream is too old, probing it again", cachedAt);
+                    }
+                    else
+                    {
+                        FileStream jsonStream = AsyncFile.OpenRead(cacheFilePath);
+
+                        await using (jsonStream.ConfigureAwait(false))
+                        {
+                            mediaInfo = await JsonSerializer.DeserializeAsync<MediaInfo>(jsonStream, _jsonOptions, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        _logger.LogInformation("Using cached media info from {CachedAt} for the live stream", cachedAt);
                     }
                 }
                 catch (IOException ex)
@@ -90,7 +105,8 @@ namespace Emby.Server.Implementations.Library
                 if (cacheFilePath is not null)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(cacheFilePath) ?? throw new InvalidOperationException("Path can't be a root directory."));
-                    FileStream createStream = AsyncFile.OpenWrite(cacheFilePath);
+                    // Create truncates, so a shorter result doesn't leave the end of the previous one
+                    FileStream createStream = AsyncFile.Create(cacheFilePath);
                     await using (createStream.ConfigureAwait(false))
                     {
                         await JsonSerializer.SerializeAsync(createStream, mediaInfo, _jsonOptions, cancellationToken).ConfigureAwait(false);
